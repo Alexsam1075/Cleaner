@@ -14,8 +14,7 @@
 
 </div>
 
-> Код полигона (`polygon/`) и модуля объёма (`volume/`, `geometry/volume_parts.py`) лежит в ветке
-> [`volume-parts`](https://github.com/Alexsam1075/Cleaner/tree/volume-parts). Навигация — `tools/nav.py`.
+Код полигона (`polygon/`), модуля объёма (`volume/`, `geometry/volume_parts.py`) и навигации (`tools/nav.py`) включён в эту ветку.
 
 Для каждого предмета: форма, материал, объём и решение take. Метрика кейса:
 `Score = 100 · (0.40·D + 0.20·M + 0.25·V + 0.15·S)` — детекция и форма, материал, объём, решение take.

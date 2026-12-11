@@ -13,7 +13,7 @@ from .datasets.common import PROJECT_ROOT, resolve_data_root
 from .inference.predictor import predict_ids, sample_submission_ids
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Create an Astramis test submission.")
     parser.add_argument("--data-root", default=None)
     parser.add_argument("--output", default=str(PROJECT_ROOT))
@@ -40,7 +40,17 @@ def main() -> None:
                         help="Experimental material-only override for strong RGB glare with missing depth")
     parser.add_argument("--observations", type=Path,
                         help="Write experimental RGB-D observations as JSON.")
+    parser.add_argument("--volume-backend", choices=["net", "parts"], default="net")
+    parser.add_argument("--volume-calibrator", default=None,
+                        help="calibrator.json from evaluation.volume_parts_cv (needed for parts)")
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
+    if args.volume_backend == "parts" and not args.volume_calibrator:
+        parser.error("--volume-backend parts needs --volume-calibrator")
     output = Path(args.output).resolve()
     data_root = resolve_data_root(args.data_root)
     detector = Path(args.detector).resolve() if args.detector else \
@@ -61,7 +71,9 @@ def main() -> None:
                 classification_blend=args.classification_blend,
                 classification_form_blend=args.classification_form_blend,
                 material_glare_metal_override=args.material_glare_metal_override,
-                observations_path=args.observations)
+                observations_path=args.observations,
+                volume_backend=args.volume_backend,
+                volume_calibrator_path=args.volume_calibrator)
     print(f"Wrote {submission}")
     if visual_dir is not None:
         print(f"Saved overlays under {visual_dir}")

@@ -14,6 +14,7 @@ from ..datasets.common import frame_id, load_coco
 from ..datasets.objects import MATERIALS, RGB_MEAN, RGB_STD, _rgb_crop
 from ..geometry.features import compute_geometry_features, geometry_input, load_camera, load_plane
 from ..training.attributes import load_attribute_model
+from .volume_backend import load_calibrator, load_densities, parts_volume_for_detection
 
 
 def _mask_for_detection(result: Any, index: int, height: int, width: int,
@@ -49,7 +50,13 @@ def predict_frame(image_path: str | Path, detector: YOLO,
                   attr_model: torch.nn.Module, checkpoint: dict[str, Any],
                   device: torch.device, camera: dict[str, Any],
                   conf: float = 0.08, imgsz: int = 640, max_det: int = 30,
-                  take_threshold_g: float = 500.0, observations: bool = False) -> list[dict[str, Any]]:
+                  take_threshold_g: float = 500.0, observations: bool = False,
+                  volume_backend: str = "net", volume_calibrator: dict | None = None,
+                  densities: dict | None = None) -> list[dict[str, Any]]:
+    if volume_backend not in ("net", "parts"):
+        raise ValueError(f"volume_backend must be 'net' or 'parts', got {volume_backend!r}")
+    if volume_backend == "parts" and (volume_calibrator is None or densities is None):
+        raise ValueError("volume_backend='parts' needs volume_calibrator and densities")
     image_path = Path(image_path)
     bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
     depth = cv2.imread(str(image_path.parent / "depth.png"), cv2.IMREAD_UNCHANGED)
@@ -96,11 +103,17 @@ def predict_frame(image_path: str | Path, detector: YOLO,
                                            posinf=np.log1p(5000.0), neginf=0.0))
             volume_ml = float(np.clip(np.expm1(np.clip(volume_log, 0.0, np.log1p(20000.0))), 1.0, 20000.0))
             mass_g = float(np.clip(np.expm1(np.clip(mass_log, 0.0, np.log1p(5000.0))), 1.0, 5000.0))
+            learned_volume_ml = volume_ml
             take_prob = float(torch.sigmoid(output["take_logit"].float()).item())
             take = int(take_prob >= 0.5)
             # Keep the physical boundary visible in the output when the take head is uncertain.
+            # The network mass remains the take signal when parts volume is selected.
             if abs(take_prob - 0.5) < 0.08:
                 take = int(mass_g <= take_threshold_g)
+            if volume_backend == "parts":
+                volume_ml, mass_g = parts_volume_for_detection(
+                    depth, mask, plane, camera, ["bulk", "solid"][form_idx], MATERIALS[material_idx],
+                    volume_calibrator, densities)
             predictions.append({
                 "box": [x1, y1, x2, y2],
                 "score": float(score * max(float(combined_form.max()), 0.05)),
@@ -108,6 +121,7 @@ def predict_frame(image_path: str | Path, detector: YOLO,
                 "form_probs": combined_form.tolist(),
                 "material": MATERIALS[material_idx],
                 "material_probs": material_probs.tolist(),
+                "learned_volume_ml": learned_volume_ml,
                 "volume_ml": volume_ml,
                 "mass_g": mass_g,
                 "take": take,
@@ -146,13 +160,23 @@ def predict_ids(data_root: str | Path, image_ids: list[str], detector_weights: s
                 classification_blend: float = 1.0,
                 classification_form_blend: float = 1.0,
                 material_glare_metal_override: bool = False,
-                observations_path: str | Path | None = None) -> Path:
+                observations_path: str | Path | None = None,
+                volume_backend: str = "net",
+                volume_calibrator_path: str | Path | None = None,
+                densities_path: str | Path | None = None) -> Path:
     data_root = Path(data_root).resolve()
     output_csv = Path(output_csv)
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     attr_model, checkpoint, device_obj = load_attribute_model(attribute_weights, device)
     detector = YOLO(str(detector_weights))
     camera = load_camera(data_root / "camera.json")
+    if volume_backend not in ("net", "parts"):
+        raise ValueError(f"volume_backend must be 'net' or 'parts', got {volume_backend!r}")
+    if volume_backend == "parts" and volume_calibrator_path is None:
+        raise ValueError("volume_backend='parts' needs volume_calibrator_path")
+    calibrator = load_calibrator(volume_calibrator_path) if volume_calibrator_path else None
+    densities = (load_densities(densities_path or data_root / "densities.csv")
+                 if volume_backend == "parts" else None)
     classifier = None
     classifier_checkpoint = None
     if classification_checkpoint is not None:
@@ -175,7 +199,10 @@ def predict_ids(data_root: str | Path, image_ids: list[str], detector_weights: s
             path = data_root / "real" / "train" / fid / "color.png"
         predictions = predict_frame(path, detector, attr_model, checkpoint, device_obj,
                                     camera, conf, imgsz, take_threshold_g=take_threshold_g,
-                                    observations=observations_path is not None)
+                                    observations=observations_path is not None,
+                                    volume_backend=volume_backend, volume_calibrator=calibrator,
+                                    densities=densities)
+        parts_labels = [(obj["form"], obj["material"]) for obj in predictions]
         if reclassify_predictions is not None:
             predictions = reclassify_predictions(path, predictions, classifier,
                                                  classifier_checkpoint, camera, device_obj,
@@ -185,9 +212,20 @@ def predict_ids(data_root: str | Path, image_ids: list[str], detector_weights: s
         if material_glare_metal_override:
             from .material_reflectance import apply_reflective_metal_override
             predictions = apply_reflective_metal_override(path, predictions)
+        if volume_backend == "parts" and any(
+                (obj["form"], obj["material"]) != old for obj, old in zip(predictions, parts_labels)):
+            depth = cv2.imread(str(path.parent / "depth.png"), cv2.IMREAD_UNCHANGED)
+            if depth is None:
+                raise FileNotFoundError(f"Depth image missing for {path}")
+            plane = load_plane(path.parent / "meta.json")
+            for obj, old in zip(predictions, parts_labels):
+                if (obj["form"], obj["material"]) != old:
+                    obj["volume_ml"], obj["mass_g"] = parts_volume_for_detection(
+                        depth, obj["mask"], plane, camera, obj["form"], obj["material"],
+                        calibrator, densities)
         if observations_path is not None:
             observations.append({"image_id": fid, "detections": [
-                {"box": obj["box"], "score": obj["score"], "learned_volume_ml": obj["volume_ml"],
+                {"box": obj["box"], "score": obj["score"], "learned_volume_ml": obj["learned_volume_ml"],
                  **obj["observations"]} for obj in predictions
             ]})
         rows.append({"image_id": fid, "prediction": prediction_cell(predictions)})

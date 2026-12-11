@@ -107,3 +107,11 @@ The clean C RGB-only 18-epoch fold-2 run scored 64.519 before postprocessing. A 
 The component roadmap is in reports/ROADMAP_SCORE_100_2026-11-21.md. Current largest gaps are volume (12.66 score points to perfect on this fold), material (7.36), and detection/form (6.87). The dataset has only 40 physical object IDs; more independently labeled objects, especially rare materials and heavy items, are required to support a credible 100-point claim.
 Correction to the fold-2 entry above: applying the train-only form/material volume scale while keeping the same grouped-OOF take threshold scored 72.374 (D=.8282, M=.6319, V=.5242, S=.9000), a +0.769-point development-fold ablation. This must be verified on another object-ID fold before promotion. Details: reports/score83_fold2_noval18_calibrated_volume_oof_take.json.
 Restored the earlier fold-1 80.974 candidate unchanged and rescored it with the official references/score.py: D=.9714, M=.7067, V=.6068, S=.8542. Candidate: reports/score80_candidate_fold1.csv; SHA-256 and split are in reports/score80_candidate_fold1.json. Keep it separate from new architecture runs; it is a development score, not a blind estimate.
+
+## 2026-12-11 - Integrate remote feature branches
+
+Before this merge, README.md pointed to `volume-parts` for the polygon renderer, synthetic generator, and parts-based volume module, while the current main checkout did not contain `polygon/`. Main now contains those branch files and the README describes the code in the current branch. `server/aion-lab-20261122` was already an ancestor of main; `astramis/validation-integrity` includes `astramis/physical-observations`.
+
+Merged the validation observation export while retaining main's newer split-source selection and detector/attribute training-provenance checks. Combined the parts-volume API with existing classifier and glare options; parts volume is recalculated when a classifier changes form or material, while `take` remains based on the learned head. Added the optional observation JSON output and the branch's volume/polygon reports and test cases.
+
+This integration did not run the test suite or a new model evaluation. The existing branch reports remain experimental results, not a new quality claim.
