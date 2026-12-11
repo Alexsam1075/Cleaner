@@ -38,6 +38,8 @@ def main() -> None:
                         help="Weight of RGB-D form probabilities when form is selected")
     parser.add_argument("--material-glare-metal-override", action="store_true",
                         help="Experimental material-only override for strong RGB glare with missing depth")
+    parser.add_argument("--observations", type=Path,
+                        help="Write experimental RGB-D observations as JSON.")
     args = parser.parse_args()
     output = Path(args.output).resolve()
     data_root = resolve_data_root(args.data_root)
@@ -49,6 +51,8 @@ def main() -> None:
         (output / "references" / "sample_submission.csv" if (output / "references" / "sample_submission.csv").is_file()
          else output.parent / "sample_submission.csv")
     submission = Path(args.submission).resolve() if args.submission else output / "submissions" / "submission.csv"
+    if args.observations and args.observations.resolve() == submission.resolve():
+        parser.error("--observations and --submission must use different paths")
     visual_dir = output / "visualizations" / "test" if args.visualize else None
     predict_ids(data_root, sample_submission_ids(sample), detector, attributes, submission,
                 args.conf, args.imgsz, args.device, visualize_dir=visual_dir,
@@ -56,7 +60,8 @@ def main() -> None:
                 classification_tasks=tuple(args.classification_tasks),
                 classification_blend=args.classification_blend,
                 classification_form_blend=args.classification_form_blend,
-                material_glare_metal_override=args.material_glare_metal_override)
+                material_glare_metal_override=args.material_glare_metal_override,
+                observations_path=args.observations)
     print(f"Wrote {submission}")
     if visual_dir is not None:
         print(f"Saved overlays under {visual_dir}")
