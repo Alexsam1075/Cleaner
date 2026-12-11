@@ -131,15 +131,19 @@ def input_data_root(requested: Path | None) -> Iterator[Path]:
     """Use explicitly supplied/available real data, otherwise create an honest demo input."""
     if requested is not None:
         data = requested.expanduser().resolve()
-        problem = _dataset_problem(data)
-        if problem:
-            raise SystemExit(
-                f"Dataset is incomplete at {data}: {problem}. "
-                "Omit --data to use the bundled demo floor, or pass a prepared dataset root."
-            )
-        print(f"Using real empty training frames from {data}", flush=True)
-        yield data
-        return
+        empty_default = data == DEFAULT_DATA.resolve() and (
+            not data.is_dir() or not any(data.iterdir())
+        )
+        if not empty_default:
+            problem = _dataset_problem(data)
+            if problem:
+                raise SystemExit(
+                    f"Dataset is incomplete at {data}: {problem}. "
+                    "Omit --data to use the bundled demo floor, or pass a prepared dataset root."
+                )
+            print(f"Using real empty training frames from {data}", flush=True)
+            yield data
+            return
 
     if DEFAULT_DATA.exists() and any(DEFAULT_DATA.iterdir()):
         problem = _dataset_problem(DEFAULT_DATA)
