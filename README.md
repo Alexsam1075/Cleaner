@@ -117,7 +117,9 @@ python -m volume.submission --submission in.csv --out out.csv --detector detecto
 
 ### Генератор обучающих кадров
 
-Процедурный мусор (бутылки, банки, коробки, бруски, камни, мятая бумага, россыпи) с известными материалом, точным объёмом, массой и take рендерится в настоящие пустые кадры пола из train. Свет восстанавливается по блику на плитке, яркость — по полу рядом с предметом. Глубина повторяет D435: шум растёт с z², летающие пиксели на краях, стереотень слева от предметов (база 50 мм), дыры на стекле и бликах металла, шаг 1 мм. Выход — в формате датасета (COCO + color/depth/meta). Кадры тест-сплита не используются.
+Если подготовленный `datasets/raw` доступен, процедурный мусор рендерится в пустые кадры пола из `real/train`: свет и яркость согласуются с кадром, а глубина объектов получает шум, краевые выбросы, стереотень с базой 50 мм, дыры на стекле и бликах металла, квантование 1 мм. Тест-сплит не читается.
+
+Сырые кадры не входят в скачиваемый репозиторий. Поэтому без `datasets/raw` генератор сам создаёт низкоразрешённый демонстрационный фон из `polygon/assets/floor_tile.png`. Это позволяет сразу проверить запуск и формат COCO + color/depth/meta; такие кадры помечаются в `meta.json` как demo и не заменяют генерацию на реальных фонах для обучения. Для реальных фонов передайте подготовленный каталог через `--data`.
 
 ![Сравнение](docs/media/real_vs_synthetic.jpg)
 
@@ -126,11 +128,20 @@ python -m volume.submission --submission in.csv --out out.csv --detector detecto
 ### Запуск
 
 ```bash
+# Зависимости генератора
+python -m pip install -r requirements-generator.txt
+
+# Сразу после скачивания репозитория: короткий прогон на встроенном demo-фоне.
+# На Windows/CPU будет работать медленнее; Linux + NVIDIA CUDA использует быстрый рендерер.
+python -m polygon.generate_fast --out polygon_data --n 5 --seed 0
+
+# Полная генерация поверх настоящих пустых кадров train:
+python -m polygon.generate_fast --data datasets/raw --out polygon_data --n 2000 --seed 0
+
 # живой полигон: на GPU-сервере, затем ssh -L 8790:localhost:8790 и http://localhost:8790
 python -m polygon.live --port 8790
 #   мышь — камера, W A S D — робот, P — автопилот по модели, V — что видит модель, G — истина, пробел — мусор
 
-python -m polygon.generate_fast --out polygon_data --n 2000 --seed 0     # обучающие кадры
 python -m polygon.animate_fast --out polygon_out/robot.mp4               # анимация робота
 python -m polygon.record --seconds 50 && python -m polygon.make_media    # медиа для README
 python -m pytest tests -q --import-mode=importlib                        # тесты

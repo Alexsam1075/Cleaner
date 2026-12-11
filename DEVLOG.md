@@ -115,3 +115,11 @@ Before this merge, README.md pointed to `volume-parts` for the polygon renderer,
 Merged the validation observation export while retaining main's newer split-source selection and detector/attribute training-provenance checks. Combined the parts-volume API with existing classifier and glare options; parts volume is recalculated when a classifier changes form or material, while `take` remains based on the learned head. Added the optional observation JSON output and the branch's volume/polygon reports and test cases.
 
 This integration did not run the test suite or a new model evaluation. The existing branch reports remain experimental results, not a new quality claim.
+
+## 2026-12-11 - Make synthetic generation runnable from a repository download
+
+Before this change, both generator commands assumed `datasets/raw/camera.json`, although `datasets/raw/` is excluded from Git. The fast command also called a Linux-only CUDA kernel unconditionally, so a Windows/CPU user would hit another error after supplying data.
+
+The generator now uses a prepared `datasets/raw` when present; otherwise it creates a temporary 96x72 RGB-D demo floor from the bundled tile and marks its provenance in each output `meta.json`. On systems without the fused Linux CUDA runtime, `generate_fast` uses the portable PyTorch renderer at one sample per pixel. Added a small dependency file, ignored default generated-output folders, and documented the distinction between demo output and training data made on real backgrounds.
+
+Verified on Python 3.14.5 with CPU-only Torch 2.15.0: `python -m polygon.generate_fast --out <temp> --n 5 --seed 0` produced 5 RGB-D frames and 7 COCO annotations in 13 seconds. `compileall` and `git diff --check` passed; the full test suite was not run.

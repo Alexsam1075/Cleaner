@@ -3,6 +3,8 @@ __pycache__/
 .venv/
 datasets/raw/
 datasets/yolo/
+polygon_data/
+polygon_out/
 checkpoints/*
 logs/*
 visualizations/

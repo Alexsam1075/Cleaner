@@ -9,6 +9,7 @@ import glob
 import hashlib
 import math
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,6 +32,18 @@ def _find_nvrtc():
         if hits:
             return hits[0]
     raise FileNotFoundError("libnvrtc.so.12 not found next to torch")
+
+
+def fast_renderer_available() -> bool:
+    """The fused renderer currently needs Linux, an NVIDIA device, NVRTC, and libcuda."""
+    if not sys.platform.startswith("linux") or not torch.cuda.is_available():
+        return False
+    try:
+        ctypes.CDLL(_find_nvrtc())
+        ctypes.CDLL("libcuda.so.1")
+    except (OSError, FileNotFoundError):
+        return False
+    return True
 
 
 class _Cuda:

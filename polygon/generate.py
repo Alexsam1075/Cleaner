@@ -1,10 +1,11 @@
-"""Generate dataset-like RGB-D frames: procedural trash rendered into real empty floor frames.
+"""Generate dataset-like RGB-D frames on real or bundled demo floor backgrounds.
 
-  python -m polygon.generate --data datasets/raw --out polygon_data --n 200 --seed 0
+  python -m polygon.generate --out polygon_data --n 5 --seed 0
 
 Writes <out>/train/g_XXXXX/{color.png, depth.png, meta.json} and <out>/labels/gen_train.json in the
 dataset's COCO format (attributes: form, material, volume_ml, mass_g, take, object_id, kind).
-Only real/train frames without annotations are used as backgrounds; the test split is never read.
+When prepared private data is available, only empty real/train frames are used; the test split is
+never read. Otherwise a clearly marked demo background is generated from the bundled floor tile.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ import torch
 from .render import DEV, Background, Camera, render_over_frame
 from .sensor import floor_sigma_mm, simulate_depth
 from .trash import random_trash
+from .demo_data import input_data_root
 
 
 def empty_frames(data: Path) -> list[str]:
@@ -66,50 +68,55 @@ def mask_to_ann(mask: np.ndarray):
     return segs, [float(xs.min()), float(ys.min()), float(xs.max() - xs.min() + 1), float(ys.max() - ys.min() + 1)], float(mask.sum())
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default="datasets/raw", type=Path)
-    ap.add_argument("--out", default="polygon_data", type=Path)
-    ap.add_argument("--n", type=int, default=50)
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--max-objects", type=int, default=3)
-    ap.add_argument("--ss", type=int, default=2)
-    args = ap.parse_args()
-    rng = np.random.default_rng(args.seed)
-    cam_json = json.loads((args.data / "camera.json").read_text())
-    frames = empty_frames(args.data)
-    out_train = args.out / "train"
+def generate_dataset(data: Path, out: Path, n: int, seed: int, max_objects: int, ss: int,
+                    *, frame_prefix: str = "g", renderer: str = "polygon") -> None:
+    if n < 1:
+        raise ValueError("n must be at least 1")
+    if max_objects < 1:
+        raise ValueError("max_objects must be at least 1")
+    if ss < 1:
+        raise ValueError("ss must be at least 1")
+    rng = np.random.default_rng(seed)
+    cam_json = json.loads((data / "camera.json").read_text(encoding="utf-8"))
+    frames = empty_frames(data)
+    if not frames:
+        raise ValueError(f"No empty real/train frames found in {data}")
+    out_train = out / "train"
     out_train.mkdir(parents=True, exist_ok=True)
     coco = {"categories": [{"id": 1, "name": "bulk"}, {"id": 2, "name": "solid"}], "images": [], "annotations": []}
     ann_id = 1
     t0 = time.time()
-    for i in range(args.n):
+    for i in range(n):
         fid = frames[int(rng.integers(len(frames)))]
-        fdir = args.data / "real/train" / fid
-        meta = json.loads((fdir / "meta.json").read_text())
+        fdir = data / "real/train" / fid
+        meta = json.loads((fdir / "meta.json").read_text(encoding="utf-8"))
         rgb = cv2.imread(str(fdir / "color.png"))
         dep = cv2.imread(str(fdir / "depth.png"), cv2.IMREAD_UNCHANGED)
+        if rgb is None or dep is None:
+            raise OSError(f"Could not read RGB/depth background frame {fdir}")
         cam = Camera.from_plane(cam_json, meta["floor_plane"])
         bg = Background.from_frame(rgb, dep, cam)
-        objs = [random_trash(rng) for _ in range(int(rng.integers(1, args.max_objects + 1)))]
+        objs = [random_trash(rng) for _ in range(int(rng.integers(1, max_objects + 1)))]
         pos = place(objs, bg, cam, rng)
         if pos is None:
+            print(f"skip {i + 1}/{n}: could not place objects on background {fid}", flush=True)
             continue
         parts, props = [], {}
         for k, (ob, (x, y, _, yaw)) in enumerate(zip(objs, pos)):
             parts += ob.placed(x, y, yaw, k)
             m = ob.parts[0].material
             props[k] = {"transmission": m.transmission, "metallic": m.metallic, "roughness": m.roughness}
-        res = render_over_frame(parts, cam, bg, ss=args.ss, seed=args.seed * 100000 + i)
+        res = render_over_frame(parts, cam, bg, ss=ss, seed=seed * 100000 + i)
         sigma = floor_sigma_mm(dep, bg.floor.cpu().numpy())
         depth = simulate_depth(res["depth_true"], dep, res["ids"], res["spec"], props, cam.fx, sigma, rng)
-        gid = f"g_{args.seed:02d}{i:05d}"
+        gid = f"{frame_prefix}_{seed:02d}{i:05d}"
         d = out_train / gid
         d.mkdir(exist_ok=True)
         cv2.imwrite(str(d / "color.png"), res["color"])
         cv2.imwrite(str(d / "depth.png"), depth)
-        (d / "meta.json").write_text(json.dumps({**meta, "id": gid, "synthetic": True, "renderer": "polygon",
-                                                 "background_frame": fid}, ensure_ascii=False))
+        (d / "meta.json").write_text(json.dumps({**meta, "id": gid, "synthetic": True, "renderer": renderer,
+                                                 "render_samples": 1 if ss < 2 else 4,
+                                                 "background_frame": fid}, ensure_ascii=False), encoding="utf-8")
         img_id = len(coco["images"]) + 1
         coco["images"].append({"id": img_id, "file_name": f"train/{gid}/color.png", "width": cam.W, "height": cam.H})
         for k, ob in enumerate(objs):
@@ -125,10 +132,30 @@ def main() -> None:
                                "filled": ob.filled, "object_id": f"{gid}_{k}"}})
             ann_id += 1
         if (i + 1) % 10 == 0:
-            print(f"{i + 1}/{args.n} frames, {time.time() - t0:.0f}s", flush=True)
-    (args.out / "labels").mkdir(exist_ok=True)
-    (args.out / "labels/gen_train.json").write_text(json.dumps(coco))
-    print(f"done: {len(coco['images'])} frames, {len(coco['annotations'])} objects, {time.time() - t0:.0f}s")
+            print(f"{i + 1}/{n} frames, {time.time() - t0:.0f}s", flush=True)
+    (out / "labels").mkdir(exist_ok=True)
+    (out / "labels/gen_train.json").write_text(json.dumps(coco, ensure_ascii=False), encoding="utf-8")
+    print(f"done: {len(coco['images'])}/{n} frames, {len(coco['annotations'])} objects, {time.time() - t0:.0f}s")
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default=None, type=Path,
+                    help="prepared dataset root; defaults to datasets/raw or bundled demo background")
+    ap.add_argument("--out", default="polygon_data", type=Path)
+    ap.add_argument("--n", type=int, default=50)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--max-objects", type=int, default=3)
+    ap.add_argument("--ss", type=int, default=2)
+    args = ap.parse_args(argv)
+    if args.n < 1:
+        ap.error("--n must be at least 1")
+    if args.max_objects < 1:
+        ap.error("--max-objects must be at least 1")
+    if args.ss < 1:
+        ap.error("--ss must be at least 1")
+    with input_data_root(args.data) as data:
+        generate_dataset(data, args.out, args.n, args.seed, args.max_objects, args.ss)
 
 
 if __name__ == "__main__":
