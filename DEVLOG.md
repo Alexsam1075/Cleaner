@@ -123,3 +123,9 @@ Before this change, both generator commands assumed `datasets/raw/camera.json`, 
 The generator now uses a prepared `datasets/raw` when present; otherwise it creates a temporary 96x72 RGB-D demo floor from the bundled tile and marks its provenance in each output `meta.json`. On systems without the fused Linux CUDA runtime, `generate_fast` uses the portable PyTorch renderer at one sample per pixel. Added a small dependency file, ignored default generated-output folders, and documented the distinction between demo output and training data made on real backgrounds.
 
 Verified on Python 3.14.5 with CPU-only Torch 2.15.0: `python -m polygon.generate_fast --out <temp> --n 5 --seed 0` produced 5 RGB-D frames and 7 COCO annotations in 13 seconds. `compileall` and `git diff --check` passed; the full test suite was not run.
+
+## 2026-12-18 - Match demo frames to the source image resolution
+
+The first standalone demo used 96x72 images. After feedback that this was too small, the bundled-tile camera now produces 1280x720 RGB and depth frames. Mirrored tile sampling avoids visible wrap seams. On CPU, objects are rendered at 640x360 and composited over the sharp 1280x720 floor; full-size output dimensions and internal render dimensions are both recorded in `meta.json`. CUDA paths render at full resolution.
+
+Verified the explicit default-path command with no `datasets/raw`: it produced 2 frames and 5 COCO annotations. Both color and depth images, plus COCO dimensions, are 1280x720; metadata records 640x360 CPU object rendering. `compileall` and `git diff --check` passed; the full test suite was not run.

@@ -52,12 +52,12 @@ def create_demo_dataset(root: Path) -> None:
     if not FLOOR_TILE.is_file():
         raise FileNotFoundError(f"Bundled demo floor texture is missing: {FLOOR_TILE}")
 
-    width, height = 96, 72
+    width, height = 1280, 720
     camera = {
         "width": width,
         "height": height,
-        "fx": 90.0,
-        "fy": 90.0,
+        "fx": 900.0,
+        "fy": 900.0,
         "cx": width / 2,
         "cy": height / 2,
         "model": "pinhole",
@@ -93,9 +93,13 @@ def create_demo_dataset(root: Path) -> None:
     tile_info_path = FLOOR_TILE.with_suffix(".json")
     tile_info = json.loads(tile_info_path.read_text(encoding="utf-8")) if tile_info_path.is_file() else {}
     size_x, size_y = tile_info.get("size_m", [0.56, 0.60])
-    map_x = (np.mod(points[..., 0], size_x) / size_x * (tile.shape[1] - 1)).astype(np.float32)
-    map_y = (np.mod(points[..., 1], size_y) / size_y * (tile.shape[0] - 1)).astype(np.float32)
-    color = cv2.remap(tile, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
+    phase_x = np.mod(points[..., 0] / size_x, 2.0)
+    phase_y = np.mod(points[..., 1] / size_y, 2.0)
+    u = np.where(phase_x > 1.0, 2.0 - phase_x, phase_x)
+    v = np.where(phase_y > 1.0, 2.0 - phase_y, phase_y)
+    map_x = (u * (tile.shape[1] - 1)).astype(np.float32)
+    map_y = (v * (tile.shape[0] - 1)).astype(np.float32)
+    color = cv2.remap(tile, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
     color[~valid] = (112, 116, 120)
     depth = np.where(valid, np.rint(ray_t * 1000), 0).clip(0, 65535).astype(np.uint16)
 

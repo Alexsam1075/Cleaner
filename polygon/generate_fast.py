@@ -106,6 +106,8 @@ def _generate_with_cuda(data: Path, args) -> None:
         cv2.imwrite(str(d / "depth.png"), depth)
         (d / "meta.json").write_text(json.dumps({**meta, "id": gid, "synthetic": True, "renderer": "polygon.fastrt",
                                                  "render_samples": args.spp,
+                                                 "output_resolution": [cam.W, cam.H],
+                                                 "render_resolution": [cam.W, cam.H],
                                                  "background_frame": fid}, ensure_ascii=False), encoding="utf-8")
         img_id = len(coco["images"]) + 1
         coco["images"].append({"id": img_id, "file_name": f"train/{gid}/color.png", "width": cam.W, "height": cam.H})

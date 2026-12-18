@@ -68,6 +68,36 @@ def mask_to_ann(mask: np.ndarray):
     return segs, [float(xs.min()), float(ys.min()), float(xs.max() - xs.min() + 1), float(ys.max() - ys.min() + 1)], float(mask.sum())
 
 
+def _scaled_camera(camera: dict, width: int, height: int) -> dict:
+    sx, sy = width / camera["width"], height / camera["height"]
+    return {**camera, "width": width, "height": height,
+            "fx": camera["fx"] * sx, "fy": camera["fy"] * sy,
+            "cx": camera["cx"] * sx, "cy": camera["cy"] * sy}
+
+
+def _restore_demo_resolution(rendered: dict, rgb_small: np.ndarray, rgb_full: np.ndarray,
+                             depth_full: np.ndarray, floor_small: np.ndarray) -> tuple[dict, np.ndarray]:
+    """Keep the sharp full-size floor while enlarging a CPU-rendered demo object layer."""
+    height, width = depth_full.shape
+    size = (width, height)
+    rgb_layer = cv2.resize(rendered["color"], size, interpolation=cv2.INTER_CUBIC)
+    delta = np.max(np.abs(rendered["color"].astype(np.int16) - rgb_small.astype(np.int16)), axis=2)
+    changed = ((delta > 2) | (rendered["ids"] >= 0)).astype(np.uint8)
+    changed = cv2.dilate(changed, np.ones((9, 9), dtype=np.uint8))
+    alpha = cv2.resize(changed.astype(np.float32), size, interpolation=cv2.INTER_LINEAR)
+    alpha = cv2.GaussianBlur(alpha, (0, 0), 2.0)[..., None].clip(0.0, 1.0)
+    color = np.clip(rgb_full.astype(np.float32) * (1.0 - alpha) + rgb_layer.astype(np.float32) * alpha + 0.5,
+                    0, 255).astype(np.uint8)
+
+    ids = cv2.resize(rendered["ids"].astype(np.int32), size, interpolation=cv2.INTER_NEAREST)
+    depth_true = depth_full.astype(np.float32) / 1000.0
+    object_depth = cv2.resize(rendered["depth_true"].astype(np.float32), size, interpolation=cv2.INTER_NEAREST)
+    depth_true[ids >= 0] = object_depth[ids >= 0]
+    spec = cv2.resize(rendered["spec"].astype(np.float32), size, interpolation=cv2.INTER_LINEAR)
+    floor = cv2.resize(floor_small.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST).astype(bool)
+    return {"color": color, "depth_true": depth_true, "ids": ids, "spec": spec}, floor
+
+
 def generate_dataset(data: Path, out: Path, n: int, seed: int, max_objects: int, ss: int,
                     *, frame_prefix: str = "g", renderer: str = "polygon") -> None:
     if n < 1:
@@ -90,11 +120,27 @@ def generate_dataset(data: Path, out: Path, n: int, seed: int, max_objects: int,
         fid = frames[int(rng.integers(len(frames)))]
         fdir = data / "real/train" / fid
         meta = json.loads((fdir / "meta.json").read_text(encoding="utf-8"))
-        rgb = cv2.imread(str(fdir / "color.png"))
-        dep = cv2.imread(str(fdir / "depth.png"), cv2.IMREAD_UNCHANGED)
-        if rgb is None or dep is None:
+        rgb_full = cv2.imread(str(fdir / "color.png"))
+        depth_full = cv2.imread(str(fdir / "depth.png"), cv2.IMREAD_UNCHANGED)
+        if rgb_full is None or depth_full is None:
             raise OSError(f"Could not read RGB/depth background frame {fdir}")
-        cam = Camera.from_plane(cam_json, meta["floor_plane"])
+        output_height, output_width = rgb_full.shape[:2]
+        demo_cpu = bool(meta.get("demo_background")) and DEV.type == "cpu" and max(output_width, output_height) > 320
+        if demo_cpu:
+            scale = 640 / max(output_width, output_height)
+            render_width = max(1, round(output_width * scale))
+            render_height = max(1, round(output_height * scale))
+            rgb = cv2.resize(rgb_full, (render_width, render_height), interpolation=cv2.INTER_AREA)
+            dep = cv2.resize(depth_full, (render_width, render_height), interpolation=cv2.INTER_NEAREST)
+            render_camera_json = _scaled_camera(cam_json, render_width, render_height)
+            if i == 0:
+                print(f"CPU demo: rendering objects at {render_width}x{render_height}; output stays "
+                      f"{output_width}x{output_height}", flush=True)
+        else:
+            rgb, dep = rgb_full, depth_full
+            render_camera_json = cam_json
+            render_width, render_height = output_width, output_height
+        cam = Camera.from_plane(render_camera_json, meta["floor_plane"])
         bg = Background.from_frame(rgb, dep, cam)
         objs = [random_trash(rng) for _ in range(int(rng.integers(1, max_objects + 1)))]
         pos = place(objs, bg, cam, rng)
@@ -106,9 +152,18 @@ def generate_dataset(data: Path, out: Path, n: int, seed: int, max_objects: int,
             parts += ob.placed(x, y, yaw, k)
             m = ob.parts[0].material
             props[k] = {"transmission": m.transmission, "metallic": m.metallic, "roughness": m.roughness}
-        res = render_over_frame(parts, cam, bg, ss=ss, seed=seed * 100000 + i)
-        sigma = floor_sigma_mm(dep, bg.floor.cpu().numpy())
-        depth = simulate_depth(res["depth_true"], dep, res["ids"], res["spec"], props, cam.fx, sigma, rng)
+        rendered = render_over_frame(parts, cam, bg, ss=ss, seed=seed * 100000 + i)
+        if demo_cpu:
+            res, floor = _restore_demo_resolution(rendered, rgb, rgb_full, depth_full, bg.floor.cpu().numpy())
+            noise_background = depth_full
+            fx = float(cam_json["fx"])
+        else:
+            res = rendered
+            floor = bg.floor.cpu().numpy()
+            noise_background = dep
+            fx = cam.fx
+        sigma = floor_sigma_mm(noise_background, floor)
+        depth = simulate_depth(res["depth_true"], noise_background, res["ids"], res["spec"], props, fx, sigma, rng)
         gid = f"{frame_prefix}_{seed:02d}{i:05d}"
         d = out_train / gid
         d.mkdir(exist_ok=True)
@@ -116,9 +171,12 @@ def generate_dataset(data: Path, out: Path, n: int, seed: int, max_objects: int,
         cv2.imwrite(str(d / "depth.png"), depth)
         (d / "meta.json").write_text(json.dumps({**meta, "id": gid, "synthetic": True, "renderer": renderer,
                                                  "render_samples": 1 if ss < 2 else 4,
+                                                 "output_resolution": [output_width, output_height],
+                                                 "render_resolution": [render_width, render_height],
                                                  "background_frame": fid}, ensure_ascii=False), encoding="utf-8")
         img_id = len(coco["images"]) + 1
-        coco["images"].append({"id": img_id, "file_name": f"train/{gid}/color.png", "width": cam.W, "height": cam.H})
+        coco["images"].append({"id": img_id, "file_name": f"train/{gid}/color.png",
+                                "width": output_width, "height": output_height})
         for k, ob in enumerate(objs):
             m = res["ids"] == k
             if m.sum() < 30:
